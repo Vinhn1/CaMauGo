@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-jade-50: #ecfdf7;
+  --color-jade-100: #d1faeb;
+  --color-jade-600: #008264;
+  --color-jade-700: #006951;
+  --color-jade-800: #065342;
+}
+
+:root {
+  --cmg-bg: #f8fafc;
+  --cmg-surface: #ffffff;
+  --cmg-surface-muted: #f1f5f9;
+  --cmg-border: #e2e8f0;
+  --cmg-primary: #007b5f;
+  --cmg-primary-hover: #00644d;
+  --cmg-accent: #f59e0b;
+  --cmg-accent-hover: #d97706;
+}
+
+.dark {
+  --cmg-bg: #0b1220;
+  --cmg-surface: #111a2b;
+  --cmg-surface-muted: #182338;
+  --cmg-border: #25334d;
+  --cmg-primary: #10b981;
+  --cmg-primary-hover: #059669;
+  --cmg-accent: #fbbf24;
+  --cmg-accent-hover: #f59e0b;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes radar-pulse {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+.animate-radar {
+  animation: radar-pulse 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-radar-delayed {
+  animation: radar-pulse 2s cubic-bezier(0.16, 1, 0.3, 1) 1s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-radar,
+  .animate-radar-delayed {
+    animation: none;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

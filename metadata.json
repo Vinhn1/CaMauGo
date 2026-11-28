@@ -1,0 +1,6 @@
+{
+  "name": "CaMauGo",
+  "description": "Nền tảng kết nối gọi xe taxi chính quy nội tỉnh Cà Mau - Bạc Liêu trên Zalo Mini App, minh bạch giá cước theo đồng hồ taxi niêm phong.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
