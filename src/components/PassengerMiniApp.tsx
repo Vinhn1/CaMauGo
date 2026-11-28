@@ -13,7 +13,6 @@ import {
   Clock,
   Gift,
   Headphones,
-  History,
   Home,
   Info,
   MapPin,
@@ -22,6 +21,7 @@ import {
   Package,
   Phone,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Share2,
@@ -46,9 +46,17 @@ import {
   getServiceMeta,
   getShortGreetingName,
 } from '../shared/services';
+import {
+  createEmptyDraft,
+  getHomeDriverTileMeta,
+} from '../shared/driverApplication';
+import { TRIP_RATING_TAGS } from '../shared/feedbackSurvey';
 import type {
   AppSnapshot,
   Coordinates,
+  DriverApplication,
+  DriverApplicationDraft,
+  DriverApplicationStatus,
   Landmark,
   ServiceType,
   Trip,
@@ -62,9 +70,13 @@ import {
 } from '../utils/zmpBridge';
 import { BannerCarousel, type BannerActionType } from './BannerCarousel';
 import { CaMauMap } from './CaMauMap';
-import { DriverRegistrationCard } from './DriverRegistrationCard';
 import { TopActionPair } from './TopActionPair';
+import { ApplicationApprovalDebugCard } from './debug/ApplicationApprovalDebugCard';
 import { RoleSwitchDebugCard, type AppRole } from './debug/RoleSwitchDebugCard';
+import { DriverApplicationStatusScreen } from './driver-onboarding/DriverApplicationStatusScreen';
+import { DriverIntroScreen } from './driver-onboarding/DriverIntroScreen';
+import { DriverRegistrationWizard } from './driver-onboarding/DriverRegistrationWizard';
+import { SteeringWheelIcon } from './driver-onboarding/SteeringWheelIcon';
 import {
   Avatar,
   Badge,
@@ -79,6 +91,14 @@ import {
 
 interface PassengerMiniAppProps {
   snapshot: AppSnapshot;
+  driverApplication: DriverApplication | null;
+  onSaveDriverDraft: (draft: DriverApplicationDraft, step: number) => Promise<void>;
+  onSubmitDriverApplication: (
+    draft: DriverApplicationDraft
+  ) => Promise<{ ok: boolean; error?: string; firstErrorStep?: number | null }>;
+  onSimulateApplicationStatus: (nextStatus: DriverApplicationStatus) => Promise<void>;
+  onEnterApprovedDriverMode: () => void;
+  onOpenApprovedGuide: () => void;
   onCreateTrip: (payload: CreateTripInput) => Promise<{ ok: boolean; tripId?: string; error?: string }>;
   onCancelTrip: (tripId: string, reason: string) => Promise<{ ok: boolean; error?: string }>;
   onSendMessage: (
@@ -131,7 +151,7 @@ const INFO_OFFER_ITEMS: InfoOfferCardItem[] = [
   {
     id: 'offer-driver',
     category: 'Mời tài xế',
-    title: 'Đăng ký lái xe cùng CaMauGo (miễn phí 6 tháng đầu)',
+    title: 'Đăng ký lái xe cùng CaMauGo',
     subtitle: 'Kết nối minh bạch, không ép cuốc cho tài xế Cà Mau – Bạc Liêu.',
     ctaLabel: 'Đăng ký ngay',
     actionType: 'driver_register',
@@ -163,6 +183,12 @@ const CANCEL_REASONS = [
 
 export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
   snapshot,
+  driverApplication,
+  onSaveDriverDraft,
+  onSubmitDriverApplication,
+  onSimulateApplicationStatus,
+  onEnterApprovedDriverMode,
+  onOpenApprovedGuide,
   onCreateTrip,
   onCancelTrip,
   onSendMessage,
@@ -176,11 +202,12 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
 }) => {
   const [bottomTab, setBottomTab] = useState<PassengerBottomTab>('home');
   const [inBookingFlow, setInBookingFlow] = useState(false);
+  const [driverFlowView, setDriverFlowView] = useState<'none' | 'intro' | 'wizard' | 'status'>('none');
+  const [wizardStartStep, setWizardStartStep] = useState<number>(1);
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [showFullMapModal, setShowFullMapModal] = useState(false);
   const [selectedTripDetail, setSelectedTripDetail] = useState<Trip | null>(null);
   const [legalExpanded, setLegalExpanded] = useState(false);
-  const [showDriverRegSection, setShowDriverRegSection] = useState(false);
 
   const [session, setSession] = useState<ZmpUserSession>({
     zaloUserId: 'zalo-u-camau-902',
@@ -219,8 +246,15 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
 
   // Post-trip Rating & Complaint
   const [ratingStars, setRatingStars] = useState(5);
+  const [ratingTags, setRatingTags] = useState<string[]>([]);
   const [ratingComment, setRatingComment] = useState('');
   const [ratingSubmitted, setRatingSubmitted] = useState(false);
+  const [ratingSaving, setRatingSaving] = useState(false);
+  const [detailRatingStars, setDetailRatingStars] = useState(5);
+  const [detailRatingTags, setDetailRatingTags] = useState<string[]>([]);
+  const [detailRatingComment, setDetailRatingComment] = useState('');
+  const [detailRatingSaving, setDetailRatingSaving] = useState(false);
+  const [editingDetailRating, setEditingDetailRating] = useState(false);
   const [complaintTrip, setComplaintTrip] = useState<Trip | null>(null);
   const [complaintReason, setComplaintReason] = useState('Thái độ phục vụ / Lộ trình');
   const [complaintDetails, setComplaintDetails] = useState('');
@@ -257,17 +291,41 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     );
   }, [activeTripId, snapshot.trips, passengerTrips]);
 
+  const liveSelectedTripDetail = useMemo(() => {
+    if (!selectedTripDetail) return null;
+    return snapshot.trips.find((t) => t.id === selectedTripDetail.id) ?? selectedTripDetail;
+  }, [selectedTripDetail, snapshot.trips]);
+
+  const unratedCompletedTrip = useMemo(
+    () => passengerTrips.find((t) => t.status === 'COMPLETED' && !t.rating) ?? null,
+    [passengerTrips]
+  );
+
+  const openTripDetail = (
+    trip: Trip,
+    options?: { preselectedStars?: number; editRating?: boolean }
+  ) => {
+    setDetailRatingStars(options?.preselectedStars ?? trip.rating?.stars ?? 5);
+    setDetailRatingTags(trip.rating?.tags ?? []);
+    setDetailRatingComment(trip.rating?.comment ?? '');
+    setEditingDetailRating(Boolean(options?.editRating));
+    setSelectedTripDetail(trip);
+  };
+
+  const toggleTagInList = (list: string[], tag: string) =>
+    list.includes(tag) ? list.filter((item) => item !== tag) : [...list, tag];
+
   const filteredHistoryTrips = useMemo(() => {
     if (activityFilter === 'completed') {
-      return snapshot.trips.filter((t) => t.status === 'COMPLETED');
+      return passengerTrips.filter((t) => t.status === 'COMPLETED');
     }
     if (activityFilter === 'cancelled') {
-      return snapshot.trips.filter((t) =>
+      return passengerTrips.filter((t) =>
         ['CANCELLED_BY_PASSENGER', 'CANCELLED_BY_DRIVER', 'NO_DRIVER_FOUND'].includes(t.status)
       );
     }
-    return snapshot.trips;
-  }, [snapshot.trips, activityFilter]);
+    return passengerTrips;
+  }, [passengerTrips, activityFilter]);
 
   const routeDistanceKm = useMemo(() => {
     if (!dropoff) return 2.8;
@@ -309,6 +367,31 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     setInBookingFlow(true);
   };
 
+  const appStatus: DriverApplicationStatus = driverApplication?.status ?? 'NOT_REGISTERED';
+  const driverTileMeta = useMemo(() => getHomeDriverTileMeta(appStatus), [appStatus]);
+
+  const handleOpenDriverFlow = (preferStatusView = false) => {
+    setInBookingFlow(false);
+    setShowFullMapModal(false);
+
+    if (preferStatusView && appStatus !== 'NOT_REGISTERED' && appStatus !== 'DRAFT') {
+      setDriverFlowView('status');
+      return;
+    }
+
+    if (appStatus === 'NOT_REGISTERED') {
+      setDriverFlowView('intro');
+    } else if (appStatus === 'DRAFT') {
+      setWizardStartStep(driverApplication?.currentStep || 1);
+      setDriverFlowView('wizard');
+    } else if (appStatus === 'APPROVED') {
+      onEnterApprovedDriverMode();
+    } else {
+      // PENDING_REVIEW, NEEDS_SUPPLEMENT, REJECTED
+      setDriverFlowView('status');
+    }
+  };
+
   const handleBannerAction = (actionType: BannerActionType) => {
     if (actionType === 'book_baclieu') {
       const bl = CAMAU_LANDMARKS.find((l) => l.area === 'Bạc Liêu') ?? CAMAU_LANDMARKS[1];
@@ -316,9 +399,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     } else if (actionType === 'safety') {
       setShowSupportModal(true);
     } else if (actionType === 'driver_register') {
-      setInBookingFlow(false);
-      setBottomTab('account');
-      setShowDriverRegSection(true);
+      handleOpenDriverFlow(false);
     } else if (actionType === 'feedback') {
       onOpenFeedback();
     }
@@ -361,6 +442,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     setIsSubmitting(true);
     setRatingSubmitted(false);
     setRatingStars(5);
+    setRatingTags([]);
     setRatingComment('');
     try {
       const res = await onCreateTrip({
@@ -406,15 +488,45 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     setShareSuccessText(text);
   };
 
-  const handleSubmitRating = async (tripId: string) => {
-    const res = await fetch(`/api/trips/${tripId}/rate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stars: ratingStars, comment: ratingComment }),
-    });
-    if (res.ok) {
-      setRatingSubmitted(true);
-      await onRefreshState();
+  const handleSubmitRating = async (
+    tripId: string,
+    override?: { stars: number; comment: string; tags: string[]; isDetailModal?: boolean }
+  ) => {
+    const payload = override ?? {
+      stars: ratingStars,
+      comment: ratingComment,
+      tags: ratingTags,
+      isDetailModal: false,
+    };
+    if (payload.isDetailModal) {
+      setDetailRatingSaving(true);
+    } else {
+      setRatingSaving(true);
+    }
+    try {
+      const res = await fetch(`/api/trips/${tripId}/rate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          stars: payload.stars,
+          comment: payload.comment,
+          tags: payload.tags,
+        }),
+      });
+      if (res.ok) {
+        if (!payload.isDetailModal) {
+          setRatingSubmitted(true);
+        } else {
+          setEditingDetailRating(false);
+        }
+        await onRefreshState();
+      }
+    } finally {
+      if (payload.isDetailModal) {
+        setDetailRatingSaving(false);
+      } else {
+        setRatingSaving(false);
+      }
     }
   };
 
@@ -474,11 +586,11 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
         key={trip.id}
         role="button"
         tabIndex={0}
-        onClick={() => setSelectedTripDetail(trip)}
+        onClick={() => openTripDetail(trip)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            setSelectedTripDetail(trip);
+            openTripDetail(trip);
           }
         }}
         className="rounded-2xl border border-slate-100 bg-white p-3.5 shadow-xs transition-colors hover:border-emerald-200 cursor-pointer dark:border-slate-800/80 dark:bg-slate-900 dark:hover:border-emerald-800"
@@ -493,7 +605,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
           {timeStr} · {getServiceMeta(trip.serviceType).name} · {trip.estimatedDistanceKm.toFixed(1)} km
         </p>
 
-        {/* Line 3: Driver + Plate chip + Status badge */}
+        {/* Line 3: Driver + Plate chip + Rating/Status badge */}
         <div className="mt-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
@@ -503,12 +615,57 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               <Badge tone="plate">{trip.driverPlateNumber}</Badge>
             )}
           </div>
-          {getTripStatusBadge(trip.status)}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!showActions && trip.status === 'COMPLETED' && trip.rating && (
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 tabular-nums">
+                <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
+                {trip.rating.stars}/5
+              </span>
+            )}
+            {getTripStatusBadge(trip.status)}
+          </div>
         </div>
 
-        {/* Optional inline actions */}
+        {/* Inline rate CTA on Home compact card for unrated completed trips */}
+        {!showActions && trip.status === 'COMPLETED' && !trip.rating && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Bạn thấy chuyến đi này thế nào?
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openTripDetail(trip, { editRating: true });
+              }}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-xl bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300"
+            >
+              <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+              <span>Đánh giá cuốc xe</span>
+            </button>
+          </div>
+        )}
+
+        {/* Optional inline actions (Hoạt động tab) */}
         {showActions && (
-          <div className="mt-2.5 flex items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+          <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+            {trip.status === 'COMPLETED' && (
+              <Button
+                size="sm"
+                variant={trip.rating ? 'outline' : 'primary'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openTripDetail(trip, { editRating: !trip.rating });
+                }}
+              >
+                <Star
+                  className={`h-3.5 w-3.5 ${
+                    trip.rating ? 'fill-amber-400 text-amber-400' : 'fill-white text-white'
+                  }`}
+                />
+                <span>{trip.rating ? `Đã chấm ${trip.rating.stars}★` : 'Đánh giá tài xế'}</span>
+              </Button>
+            )}
             <Button
               size="sm"
               variant="secondary"
@@ -538,6 +695,63 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
   };
 
   const renderContent = () => {
+    // 0. UNIFIED DRIVER ONBOARDING SCREENS (Intro / 6-Step Wizard / My Application Status)
+    if (driverFlowView === 'intro') {
+      return (
+        <DriverIntroScreen
+          onStart={() => {
+            setWizardStartStep(1);
+            setDriverFlowView('wizard');
+          }}
+          onLater={() => setDriverFlowView('none')}
+        />
+      );
+    }
+
+    if (driverFlowView === 'wizard') {
+      const baseDraft =
+        driverApplication?.data ??
+        createEmptyDraft({ fullName: session.name, phone: session.phone });
+      return (
+        <DriverRegistrationWizard
+          initialDraft={baseDraft}
+          initialStep={wizardStartStep}
+          existingApplication={driverApplication}
+          partners={snapshot.partners}
+          onSaveDraft={onSaveDriverDraft}
+          onSubmit={async (draft) => {
+            const res = await onSubmitDriverApplication(draft);
+            if (res.ok) {
+              setDriverFlowView('status');
+            }
+            return res;
+          }}
+          onClose={() => setDriverFlowView('none')}
+        />
+      );
+    }
+
+    if (driverFlowView === 'status') {
+      return (
+        <DriverApplicationStatusScreen
+          application={driverApplication}
+          partners={snapshot.partners}
+          onBack={() => setDriverFlowView('none')}
+          onEditStep={(stepNum) => {
+            setWizardStartStep(stepNum);
+            setDriverFlowView('wizard');
+          }}
+          onStartNewRegistration={() => setDriverFlowView('intro')}
+          onEnterDriverMode={() => {
+            setDriverFlowView('none');
+            onEnterApprovedDriverMode();
+          }}
+          onOpenApprovedGuide={onOpenApprovedGuide}
+          onSimulateStatus={onSimulateApplicationStatus}
+        />
+      );
+    }
+
     // 1. LIVE TRIP OR COMPLETED TRIP ON HOME
     if (bottomTab === 'home' && currentTrip) {
       if (isLiveTripActive) {
@@ -755,7 +969,9 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               </div>
               {!ratingSubmitted && !currentTrip.rating ? (
                 <div className="flex flex-col gap-3">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">Đánh giá chuyến đi</p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Đánh giá tài xế & chuyến đi
+                  </p>
                   <div className="flex items-center gap-2">
                     {[1, 2, 3, 4, 5].map((star) => (
                       <button
@@ -763,7 +979,11 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
                         type="button"
                         onClick={() => setRatingStars(star)}
                         aria-label={`Chấm ${star} sao`}
-                        className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700"
+                        className={`flex h-11 w-11 items-center justify-center rounded-xl border transition-colors ${
+                          star <= ratingStars
+                            ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700 dark:bg-amber-950/30'
+                            : 'border-slate-200 dark:border-slate-700'
+                        }`}
                       >
                         <Star
                           className={`h-5 w-5 ${
@@ -773,21 +993,45 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
                       </button>
                     ))}
                   </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {TRIP_RATING_TAGS.map((tag) => {
+                      const active = ratingTags.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setRatingTags((prev) => toggleTagInList(prev, tag))}
+                          className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-200'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <textarea
                     rows={2}
                     value={ratingComment}
                     onChange={(e) => setRatingComment(e.target.value)}
-                    placeholder="Nhận xét về tài xế và chất lượng xe..."
+                    placeholder="Nhận xét về tài xế và chất lượng xe (không bắt buộc)..."
                     className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                   />
-                  <Button fullWidth onClick={() => handleSubmitRating(currentTrip.id)}>
-                    Gửi đánh giá
+                  <Button
+                    fullWidth
+                    disabled={ratingSaving}
+                    onClick={() => handleSubmitRating(currentTrip.id)}
+                  >
+                    {ratingSaving ? 'Đang gửi...' : 'Gửi đánh giá tài xế'}
                   </Button>
                 </div>
               ) : (
-                <p className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
-                  Cảm ơn bạn đã đánh giá!
-                </p>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-sm font-medium text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
+                  Cảm ơn bạn đã đánh giá tài xế!
+                </div>
               )}
               <Button
                 variant="outline"
@@ -1018,7 +1262,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
 
     // 3. HOME TAB (Exact Top-to-Bottom Section Order per Spec)
     if (bottomTab === 'home') {
-      const recentTrips = snapshot.trips.slice(0, 2);
+      const recentTrips = passengerTrips.slice(0, 2);
 
       return (
         <div className="flex flex-col gap-4">
@@ -1061,8 +1305,8 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
             </button>
           </div>
 
-          {/* Block 2: 4x2 Quick Action Grid (1-2 word labels, NO "8 tiện ích nhanh", NO "Thông tin") */}
-          <div className="grid grid-cols-4 gap-2.5">
+          {/* Block 2: 4x2 Quick Action Grid (Xe máy, Taxi, Giao hàng, Đặt trước, Điểm hay đi, Hỗ trợ, Góp ý, Làm tài xế) */}
+          <div className="grid grid-cols-4 gap-2.5" data-testid="home-quick-grid">
             <QuickActionTile
               label="Xe máy"
               accent="emerald"
@@ -1094,12 +1338,6 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               onClick={() => startBookingWith({ destination: CAMAU_LANDMARKS[1] })}
             />
             <QuickActionTile
-              label="Lịch sử"
-              accent="slate"
-              icon={<History className="h-5 w-5" />}
-              onClick={() => setBottomTab('activity')}
-            />
-            <QuickActionTile
               label="Hỗ trợ"
               accent="sky"
               icon={<Headphones className="h-5 w-5" />}
@@ -1111,10 +1349,74 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               icon={<Star className="h-5 w-5" />}
               onClick={onOpenFeedback}
             />
+            <QuickActionTile
+              label={driverTileMeta.label}
+              highlighted
+              badgeText={driverTileMeta.badgeText}
+              badgeTone={driverTileMeta.badgeTone}
+              showRedDot={driverTileMeta.showRedDot}
+              icon={<SteeringWheelIcon className="h-5 w-5" />}
+              onClick={() => handleOpenDriverFlow(false)}
+            />
           </div>
 
           {/* Block 3: Auto-Playing Banner Carousel */}
           <BannerCarousel onAction={handleBannerAction} />
+
+          {/* Quick Prompt: Rate Unrated Completed Trip right from Home */}
+          {unratedCompletedTrip && (
+            <div
+              data-testid="home-rate-trip-prompt"
+              className="rounded-2xl border border-amber-200/90 bg-gradient-to-r from-amber-50/90 via-white to-emerald-50/70 p-3.5 shadow-xs dark:border-amber-900/60 dark:from-amber-950/30 dark:via-slate-900 dark:to-emerald-950/30"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                    Đánh giá cuốc xe vừa hoàn thành
+                  </p>
+                  <p className="mt-0.5 font-display text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {unratedCompletedTrip.driverName || 'Tài xế CaMauGo'}
+                    {unratedCompletedTrip.driverPlateNumber
+                      ? ` · ${unratedCompletedTrip.driverPlateNumber}`
+                      : ''}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {unratedCompletedTrip.pickup.name} → {unratedCompletedTrip.dropoff.name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openTripDetail(unratedCompletedTrip, { editRating: true })}
+                  className="shrink-0 rounded-xl bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-800 dark:bg-emerald-600"
+                >
+                  Đánh giá
+                </button>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-amber-200/60 pt-2.5 dark:border-amber-900/40">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Chạm sao để chấm nhanh:
+                </span>
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      key={star}
+                      type="button"
+                      aria-label={`Đánh giá nhanh ${star} sao`}
+                      onClick={() =>
+                        openTripDetail(unratedCompletedTrip, {
+                          preselectedStars: star,
+                          editRating: true,
+                        })
+                      }
+                      className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-200/80 bg-white text-amber-400 hover:scale-105 hover:border-amber-400 transition-transform dark:border-amber-800 dark:bg-slate-800"
+                    >
+                      <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Block 4: Compact Clean Map (240px, tap to open fullscreen) */}
           <CaMauMap
@@ -1278,25 +1580,39 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
           />
         </div>
 
-        {/* Profile Card: Full Name (never cut off) + Masked Zalo Phone + GPS + Sync */}
-        <Card padding="md">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <Avatar name={session.name} size="lg" />
+        {/* Compact Single-Row Profile Card */}
+        <Card padding="none" className="px-3.5 py-3">
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Avatar name={session.name} size="md" />
               <div className="min-w-0">
-                <p className="font-display text-base font-bold text-slate-900 dark:text-white leading-snug">
+                <p className="font-display text-[15px] font-bold text-slate-900 dark:text-white leading-tight truncate">
                   {session.name}
                 </p>
-                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  Zalo: {maskedPhone} · {session.locationGranted ? 'GPS đã bật' : 'GPS chưa bật'}
+                <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                  <span>{maskedPhone}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        session.locationGranted ? 'bg-emerald-500' : 'bg-slate-400'
+                      }`}
+                    />
+                    {session.locationGranted ? 'GPS bật' : 'Chưa bật GPS'}
+                  </span>
                 </p>
               </div>
             </div>
-          </div>
-          <div className="mt-3 flex justify-end border-t border-slate-100 pt-2.5 dark:border-slate-800">
-            <Button variant="outline" size="sm" onClick={handleZaloAuth} disabled={authLoading}>
-              {authLoading ? 'Đang đồng bộ...' : 'Đồng bộ Zalo'}
-            </Button>
+            <button
+              type="button"
+              onClick={handleZaloAuth}
+              disabled={authLoading}
+              aria-label="Đồng bộ Zalo"
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-800 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-emerald-700 dark:hover:bg-emerald-950/50 dark:hover:text-emerald-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400 ${authLoading ? 'animate-spin' : ''}`} />
+              <span>{authLoading ? 'Đang đồng bộ' : 'Đồng bộ'}</span>
+            </button>
           </div>
         </Card>
 
@@ -1374,38 +1690,49 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
             </button>
 
-            {/* Đăng ký làm tài xế */}
+            {/* Làm tài xế / Hồ sơ tài xế (Unified Entry Point) */}
             <button
               type="button"
-              onClick={() => setShowDriverRegSection((v) => !v)}
-              aria-expanded={showDriverRegSection}
-              className="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
+              onClick={() =>
+                handleOpenDriverFlow(appStatus === 'APPROVED' ? true : false)
+              }
+              className="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60"
             >
-              <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                  <ShieldCheck className="h-4 w-4" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                  <SteeringWheelIcon className="h-4 w-4" />
+                  {driverTileMeta.showRedDot && (
+                    <span className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900" />
+                  )}
                 </div>
-                <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                  Đăng ký làm tài xế
-                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                      {appStatus === 'NOT_REGISTERED' || appStatus === 'DRAFT'
+                        ? 'Làm tài xế'
+                        : 'Hồ sơ tài xế'}
+                    </span>
+                    {driverTileMeta.badgeText && (
+                      <Badge tone={driverTileMeta.badgeTone}>{driverTileMeta.badgeText}</Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {driverTileMeta.accountSubtitle}
+                  </p>
+                </div>
               </div>
-              {showDriverRegSection ? (
-                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
-              ) : (
-                <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-              )}
+              <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
             </button>
           </div>
         </Card>
 
-        {showDriverRegSection && (
-          <DriverRegistrationCard
-            partners={snapshot.partners}
-            onRefreshState={onRefreshState}
-          />
-        )}
+        {/* Giả lập duyệt hồ sơ (tách biệt theo cờ ENABLE_APPLICATION_APPROVAL_DEBUG) */}
+        <ApplicationApprovalDebugCard
+          currentStatus={appStatus}
+          onSimulateStatus={onSimulateApplicationStatus}
+        />
 
-        {/* Khối thử nghiệm chuyển vai trò (tách biệt ở cuối trang Tài khoản) */}
+        {/* Khối thử nghiệm chuyển vai trò (tách biệt theo cờ ENABLE_ROLE_SWITCH_DEBUG) */}
         <RoleSwitchDebugCard currentRole="passenger" onSwitchRole={onSwitchRole} />
       </div>
     );
@@ -1415,41 +1742,44 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
     <section aria-label="Zalo Mini App Hành khách" className="px-4 pt-4 pb-24">
       {renderContent()}
 
-      {/* Fixed Bottom Navigation Bar (4 Tabs: Trang chủ / Hoạt động / Ưu đãi / Tài khoản) */}
-      <nav
-        aria-label="Thanh điều hướng hành khách"
-        className="fixed bottom-0 left-1/2 z-30 grid w-full max-w-[480px] -translate-x-1/2 grid-cols-4 border-t border-slate-200/80 bg-white/95 backdrop-blur-md px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/95"
-      >
-        {(
-          [
-            { id: 'home', label: 'Trang chủ', icon: Home },
-            { id: 'activity', label: 'Hoạt động', icon: Clock },
-            { id: 'offers', label: 'Ưu đãi', icon: Gift },
-            { id: 'account', label: 'Tài khoản', icon: User },
-          ] as const
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = bottomTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                setBottomTab(item.id);
-                if (item.id !== 'home') setInBookingFlow(false);
-              }}
-              className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors ${
-                active
-                  ? 'text-emerald-700 font-bold dark:text-emerald-400'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              <Icon className="h-5 w-5" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Fixed Bottom Navigation Bar (hidden during 6-step wizard so wizard sticky CTA stays clean) */}
+      {driverFlowView !== 'wizard' && (
+        <nav
+          aria-label="Thanh điều hướng hành khách"
+          className="fixed bottom-0 left-1/2 z-30 grid w-full max-w-[480px] -translate-x-1/2 grid-cols-4 border-t border-slate-200/80 bg-white/95 backdrop-blur-md px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900/95"
+        >
+          {(
+            [
+              { id: 'home', label: 'Trang chủ', icon: Home },
+              { id: 'activity', label: 'Hoạt động', icon: Clock },
+              { id: 'offers', label: 'Ưu đãi', icon: Gift },
+              { id: 'account', label: 'Tài khoản', icon: User },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = bottomTab === item.id && driverFlowView === 'none';
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setDriverFlowView('none');
+                  setBottomTab(item.id);
+                  if (item.id !== 'home') setInBookingFlow(false);
+                }}
+                className={`flex min-h-[48px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'text-emerald-700 font-bold dark:text-emerald-400'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon className="h-5 w-5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       {/* Full-Screen Map Modal */}
       {showFullMapModal && (
@@ -1493,7 +1823,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
       )}
 
       {/* Trip Detail Bottom Sheet (Reveals Trip ID only on tap!) */}
-      {selectedTripDetail && (
+      {liveSelectedTripDetail && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
@@ -1503,14 +1833,14 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px] rounded-t-3xl bg-white p-5 shadow-2xl dark:bg-slate-900 sm:rounded-3xl"
+            className="max-h-[88vh] w-full max-w-[480px] overflow-y-auto rounded-t-3xl bg-white p-5 shadow-2xl dark:bg-slate-900 sm:rounded-3xl"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
                   Chi tiết chuyến đi
                 </h3>
-                {getTripStatusBadge(selectedTripDetail.status)}
+                {getTripStatusBadge(liveSelectedTripDetail.status)}
               </div>
               <button
                 type="button"
@@ -1528,7 +1858,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
                   Mã chuyến
                 </span>
                 <p className="font-mono text-xs font-bold text-slate-900 dark:text-white">
-                  {selectedTripDetail.id}
+                  {liveSelectedTripDetail.id}
                 </p>
               </div>
               <div>
@@ -1536,12 +1866,12 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
                   Lộ trình
                 </span>
                 <p className="font-semibold text-slate-900 dark:text-white">
-                  {selectedTripDetail.pickup.name} → {selectedTripDetail.dropoff.name}
+                  {liveSelectedTripDetail.pickup.name} → {liveSelectedTripDetail.dropoff.name}
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {getServiceMeta(selectedTripDetail.serviceType).name} ·{' '}
-                  {selectedTripDetail.estimatedDistanceKm.toFixed(1)} km ·{' '}
-                  {new Date(selectedTripDetail.createdAt).toLocaleString('vi-VN', {
+                  {getServiceMeta(liveSelectedTripDetail.serviceType).name} ·{' '}
+                  {liveSelectedTripDetail.estimatedDistanceKm.toFixed(1)} km ·{' '}
+                  {new Date(liveSelectedTripDetail.createdAt).toLocaleString('vi-VN', {
                     hour: '2-digit',
                     minute: '2-digit',
                     day: '2-digit',
@@ -1549,28 +1879,161 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
                   })}
                 </p>
               </div>
-              {selectedTripDetail.driverName && (
+              {liveSelectedTripDetail.driverName && (
                 <div className="flex items-center justify-between border-t border-slate-200/70 pt-2.5 dark:border-slate-700">
                   <div>
                     <p className="text-xs font-bold text-slate-900 dark:text-white">
-                      {selectedTripDetail.driverName}
+                      {liveSelectedTripDetail.driverName}
                     </p>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {selectedTripDetail.driverHtxName} · {selectedTripDetail.driverVehicleModel}
+                      {liveSelectedTripDetail.driverHtxName} · {liveSelectedTripDetail.driverVehicleModel}
                     </p>
                   </div>
-                  {selectedTripDetail.driverPlateNumber && (
-                    <Badge tone="plate">{selectedTripDetail.driverPlateNumber}</Badge>
+                  {liveSelectedTripDetail.driverPlateNumber && (
+                    <Badge tone="plate">{liveSelectedTripDetail.driverPlateNumber}</Badge>
                   )}
                 </div>
               )}
             </div>
 
+            {/* Inline Driver & Trip Rating for Completed Trips */}
+            {liveSelectedTripDetail.status === 'COMPLETED' && (
+              <div
+                data-testid="trip-detail-rating-section"
+                className="mt-4 rounded-2xl border border-slate-200/80 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-800/40"
+              >
+                {liveSelectedTripDetail.rating && !editingDetailRating ? (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Đánh giá của bạn về tài xế
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 tabular-nums">
+                          <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                          {liveSelectedTripDetail.rating.stars}/5 sao
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailRatingStars(liveSelectedTripDetail.rating?.stars ?? 5);
+                            setDetailRatingTags(liveSelectedTripDetail.rating?.tags ?? []);
+                            setDetailRatingComment(liveSelectedTripDetail.rating?.comment ?? '');
+                            setEditingDetailRating(true);
+                          }}
+                          className="text-[11px] font-semibold text-emerald-700 hover:underline dark:text-emerald-400"
+                        >
+                          Sửa
+                        </button>
+                      </div>
+                    </div>
+                    {liveSelectedTripDetail.rating.tags &&
+                      liveSelectedTripDetail.rating.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {liveSelectedTripDetail.rating.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-lg bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    {liveSelectedTripDetail.rating.comment && (
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        “{liveSelectedTripDetail.rating.comment}”
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Đánh giá tài xế chuyến này
+                      </span>
+                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                        {detailRatingStars}/5 sao
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <button
+                          key={star}
+                          type="button"
+                          onClick={() => setDetailRatingStars(star)}
+                          aria-label={`Chấm tài xế ${star} sao`}
+                          className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors ${
+                            star <= detailRatingStars
+                              ? 'border-amber-300 bg-amber-50/70 dark:border-amber-700 dark:bg-amber-950/30'
+                              : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900'
+                          }`}
+                        >
+                          <Star
+                            className={`h-5 w-5 ${
+                              star <= detailRatingStars
+                                ? 'fill-amber-400 text-amber-400'
+                                : 'text-slate-300 dark:text-slate-600'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {TRIP_RATING_TAGS.map((tag) => {
+                        const active = detailRatingTags.includes(tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() =>
+                              setDetailRatingTags((prev) => toggleTagInList(prev, tag))
+                            }
+                            className={`rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              active
+                                ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:border-emerald-500 dark:bg-emerald-950/60 dark:text-emerald-200'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                            }`}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <textarea
+                      rows={2}
+                      maxLength={300}
+                      value={detailRatingComment}
+                      onChange={(e) => setDetailRatingComment(e.target.value)}
+                      placeholder="Nhận xét thêm về tài xế hoặc chất lượng xe (không bắt buộc)..."
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    <Button
+                      size="sm"
+                      fullWidth
+                      disabled={detailRatingSaving}
+                      onClick={() =>
+                        handleSubmitRating(liveSelectedTripDetail.id, {
+                          stars: detailRatingStars,
+                          comment: detailRatingComment,
+                          tags: detailRatingTags,
+                          isDetailModal: true,
+                        })
+                      }
+                    >
+                      {detailRatingSaving ? 'Đang gửi đánh giá...' : 'Gửi đánh giá tài xế'}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="mt-4 grid grid-cols-2 gap-2.5">
               <Button
                 variant="secondary"
                 onClick={() => {
-                  const t = selectedTripDetail;
+                  const t = liveSelectedTripDetail;
                   setSelectedTripDetail(null);
                   setPickup(t.pickup);
                   setDropoff(t.dropoff);
@@ -1582,7 +2045,7 @@ export const PassengerMiniApp: React.FC<PassengerMiniAppProps> = ({
               <Button
                 variant="outline"
                 onClick={() => {
-                  const t = selectedTripDetail;
+                  const t = liveSelectedTripDetail;
                   setSelectedTripDetail(null);
                   setComplaintTrip(t);
                 }}

@@ -92,6 +92,7 @@ export interface PassengerSession {
 
 export interface TripRating {
   stars: number;
+  tags?: string[];
   comment: string;
   ratedAt: number;
 }
@@ -166,11 +167,18 @@ export type FeedbackTopic =
   | 'Tài xế/Chuyến đi'
   | 'Khác';
 
+export interface FeedbackSurveyAnswer {
+  questionId: string;
+  question: string;
+  answers: string[];
+}
+
 export interface AppFeedback {
   id: string;
   stars: number;
   topic: FeedbackTopic;
   content: string;
+  surveyAnswers?: FeedbackSurveyAnswer[];
   screenshotUrl?: string;
   actorRole: 'PASSENGER' | 'DRIVER';
   actorName: string;
@@ -178,9 +186,88 @@ export interface AppFeedback {
   createdAt: number;
 }
 
+export type DriverApplicationStatus =
+  | 'NOT_REGISTERED'
+  | 'DRAFT'
+  | 'PENDING_REVIEW'
+  | 'NEEDS_SUPPLEMENT'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export type DocumentReviewStatus = 'PENDING' | 'APPROVED' | 'NEEDS_SUPPLEMENT' | 'DEFERRED';
+
+export type DriverDocumentKey =
+  | 'portrait'
+  | 'cccdFront'
+  | 'cccdBack'
+  | 'driverLicense'
+  | 'criminalRecord'
+  | 'vehicleRegistration'
+  | 'vehicleInsurance'
+  | 'vehicleFront'
+  | 'vehicleBack'
+  | 'htxMembership';
+
+export type DriverLicenseClass = 'A1' | 'A2' | 'B2' | 'C' | 'D' | 'E';
+
+export type VehicleCategory = 'MOTORBIKE' | 'CAR_4' | 'CAR_7';
+
+export interface DriverDocumentReviewItem {
+  key: DriverDocumentKey;
+  status: DocumentReviewStatus;
+  note?: string;
+}
+
+export interface DriverApplicationDraft {
+  services: ServiceType[];
+  // Step 2: Personal
+  fullName: string;
+  phone: string;
+  dateOfBirth: string;
+  address: string;
+  operatingArea: 'Cà Mau' | 'Bạc Liêu';
+  // Step 3: Personal Docs
+  cccdNumber: string;
+  licenseNumber: string;
+  licenseClass: DriverLicenseClass;
+  deferCriminalRecord: boolean;
+  // Step 4: Vehicle
+  vehicleCategory: VehicleCategory;
+  vehicleBrandModel: string;
+  plateNumber: string;
+  manufactureYear: string;
+  // Step 5: Partner HTX
+  partnerHtxId: string; // 'NEED_SUPPORT' or PartnerHTX.id
+  // Step 6: Consent
+  agreedTerms: boolean;
+  // Documents (stored as validated data URLs or server asset paths)
+  documents: Partial<Record<DriverDocumentKey, string>>;
+}
+
+export interface DriverApplicationTimestamps {
+  createdAt: number;
+  updatedAt: number;
+  submittedAt?: number;
+  reviewStartedAt?: number;
+  decidedAt?: number;
+}
+
+export interface DriverApplication {
+  id: string;
+  userId: string;
+  status: DriverApplicationStatus;
+  currentStep: number; // 1..6
+  data: DriverApplicationDraft;
+  documentReviews: DriverDocumentReviewItem[];
+  reviewReason?: string;
+  reviewedBy?: string;
+  linkedDriverId?: string;
+  timestamps: DriverApplicationTimestamps;
+}
+
 export interface AppNotification {
   id: string;
-  category: 'trip' | 'system' | 'feedback';
+  category: 'trip' | 'system' | 'feedback' | 'driver_app';
   title: string;
   body: string;
   createdAt: number;

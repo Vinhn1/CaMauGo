@@ -289,26 +289,60 @@ export const QuickActionTile: React.FC<{
   label: string;
   icon: React.ReactNode;
   accent?: 'emerald' | 'amber' | 'sky' | 'slate';
+  highlighted?: boolean;
+  badgeText?: string;
+  badgeTone?: 'emerald' | 'amber' | 'rose' | 'neutral';
+  showRedDot?: boolean;
   onClick: () => void;
-}> = ({ label, icon, accent = 'emerald', onClick }) => {
+}> = ({
+  label,
+  icon,
+  accent = 'emerald',
+  highlighted = false,
+  badgeText,
+  badgeTone = 'emerald',
+  showRedDot = false,
+  onClick,
+}) => {
   const bgMap = {
     emerald: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
     amber: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
     sky: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
     slate: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200',
   };
+  const badgeToneMap = {
+    emerald: 'text-emerald-700 dark:text-emerald-300',
+    amber: 'text-amber-700 dark:text-amber-300',
+    rose: 'text-rose-600 dark:text-rose-400',
+    neutral: 'text-slate-500 dark:text-slate-400',
+  };
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-100 bg-white p-2 text-center shadow-xs transition-all hover:border-emerald-200 hover:bg-emerald-50/30 active:scale-[0.98] dark:border-slate-800/80 dark:bg-slate-900 dark:hover:border-emerald-700 dark:hover:bg-slate-800/70"
+      className="group relative flex min-h-[88px] flex-col items-center justify-center gap-1 rounded-2xl border border-slate-100 bg-white px-1 py-2 text-center shadow-xs transition-all hover:border-emerald-200 hover:bg-emerald-50/30 active:scale-[0.98] dark:border-slate-800/80 dark:bg-slate-900 dark:hover:border-emerald-700 dark:hover:bg-slate-800/70"
     >
-      <div className={`flex h-10 w-10 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${bgMap[accent]}`}>
+      {showRedDot && (
+        <span
+          aria-label="Cần bổ sung"
+          className="absolute top-1.5 right-1.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
+        />
+      )}
+      <div
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-transform group-hover:scale-105 ${bgMap[accent]}`}
+      >
         {icon}
       </div>
-      <span className="text-[11px] font-semibold leading-tight text-slate-800 dark:text-slate-200 whitespace-nowrap">
+      <span className="max-w-full text-[11px] font-semibold leading-tight tracking-tight text-slate-800 dark:text-slate-100">
         {label}
       </span>
+      {badgeText && (
+        <span
+          className={`max-w-full truncate text-[10px] font-bold leading-none ${badgeToneMap[badgeTone]}`}
+        >
+          {badgeText}
+        </span>
+      )}
     </button>
   );
 };

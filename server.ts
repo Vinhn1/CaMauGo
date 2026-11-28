@@ -3,8 +3,16 @@ import http from 'http';
 import path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
 import { createServer as createViteServer } from 'vite';
+import { ENABLE_APPLICATION_APPROVAL_DEBUG } from './src/config/debugFlags';
 import { CaMauGoStore } from './src/server/store';
-import type { Coordinates, Landmark, TripStatus } from './src/shared/types';
+import { DRIVER_DOCUMENT_META } from './src/shared/driverApplication';
+import type {
+  Coordinates,
+  DriverApplicationStatus,
+  DriverDocumentKey,
+  Landmark,
+  TripStatus,
+} from './src/shared/types';
 
 async function startServer() {
   const app = express();
@@ -13,7 +21,7 @@ async function startServer() {
     cors: { origin: '*' },
   });
 
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   const store = new CaMauGoStore();
   store.setBroadcastHandler(() => {
@@ -122,8 +130,13 @@ async function startServer() {
   });
 
   app.post('/api/trips/:id/rate', (req, res) => {
-    const { stars, comment } = req.body || {};
-    const result = store.rateTrip(req.params.id, Number(stars) || 5, String(comment || ''));
+    const { stars, comment, tags } = req.body || {};
+    const result = store.rateTrip(
+      req.params.id,
+      Number(stars) || 5,
+      String(comment || ''),
+      Array.isArray(tags) ? tags : undefined
+    );
     if (!result.ok) {
       res.status(400).json({ error: result.error });
       return;
@@ -132,11 +145,13 @@ async function startServer() {
   });
 
   app.post('/api/feedback', (req, res) => {
-    const { stars, topic, content, screenshotUrl, actorRole, actorName } = req.body || {};
+    const { stars, topic, content, surveyAnswers, screenshotUrl, actorRole, actorName } =
+      req.body || {};
     const result = store.submitFeedback({
       stars: Number(stars),
       topic: String(topic || 'Khác'),
       content: String(content || ''),
+      surveyAnswers: Array.isArray(surveyAnswers) ? surveyAnswers : undefined,
       screenshotUrl: typeof screenshotUrl === 'string' ? screenshotUrl : undefined,
       actorRole: actorRole === 'DRIVER' ? 'DRIVER' : 'PASSENGER',
       actorName: String(actorName || 'Người dùng CaMauGo'),
@@ -146,6 +161,97 @@ async function startServer() {
       return;
     }
     res.status(201).json({ feedback: result.feedback });
+  });
+
+  // --- Driver Application Endpoints (Strictly Scoped per User) ---
+  app.get('/api/driver-applications/me', (req, res) => {
+    const userId = String(req.header('x-zalo-user-id') || '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'Thiếu thông tin định danh người dùng.' });
+      return;
+    }
+    const application = store.getDriverApplicationByUser(userId);
+    res.json({ application });
+  });
+
+  app.put('/api/driver-applications/draft', (req, res) => {
+    const userId = String(req.header('x-zalo-user-id') || '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'Thiếu thông tin định danh người dùng.' });
+      return;
+    }
+    const { data, currentStep } = req.body || {};
+    const result = store.saveDriverApplicationDraft(userId, data || {}, Number(currentStep) || 1);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ application: result.application });
+  });
+
+  app.post('/api/driver-applications/submit', (req, res) => {
+    const userId = String(req.header('x-zalo-user-id') || '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'Thiếu thông tin định danh người dùng.' });
+      return;
+    }
+    const { data } = req.body || {};
+    if (!data || typeof data !== 'object') {
+      res.status(400).json({ error: 'Dữ liệu hồ sơ không hợp lệ.' });
+      return;
+    }
+    const result = store.submitDriverApplication(userId, data);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error, firstErrorStep: result.firstErrorStep });
+      return;
+    }
+    res.status(201).json({ application: result.application });
+  });
+
+  app.get('/api/driver-applications/:id/documents/:docKey', (req, res) => {
+    const userId = String(req.header('x-zalo-user-id') || '').trim();
+    const docKey = req.params.docKey as DriverDocumentKey;
+    if (!(docKey in DRIVER_DOCUMENT_META)) {
+      res.status(400).json({ error: 'Loại giấy tờ không hợp lệ.' });
+      return;
+    }
+    const result = store.getApplicationDocument(req.params.id, docKey, userId, false);
+    if (!result.ok) {
+      res.status(result.statusCode).json({ error: result.error });
+      return;
+    }
+    res.json({ docKey, imageUrl: result.imageUrl });
+  });
+
+  app.post('/api/debug/driver-applications/simulate-status', (req, res) => {
+    if (!ENABLE_APPLICATION_APPROVAL_DEBUG) {
+      res.status(403).json({ error: 'Tính năng giả lập duyệt hồ sơ đang tắt.' });
+      return;
+    }
+    const userId = String(req.header('x-zalo-user-id') || '').trim();
+    if (!userId) {
+      res.status(401).json({ error: 'Thiếu thông tin định danh người dùng.' });
+      return;
+    }
+    const { status, fallbackProfile } = req.body || {};
+    const allowed: DriverApplicationStatus[] = [
+      'NOT_REGISTERED',
+      'DRAFT',
+      'PENDING_REVIEW',
+      'NEEDS_SUPPLEMENT',
+      'APPROVED',
+      'REJECTED',
+    ];
+    if (!allowed.includes(status)) {
+      res.status(400).json({ error: 'Trạng thái giả lập không hợp lệ.' });
+      return;
+    }
+    const result = store.simulateDriverApplicationStatus(userId, status, fallbackProfile);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ application: result.application });
   });
 
   // Real-time Socket.io Handlers

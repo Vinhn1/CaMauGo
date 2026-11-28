@@ -35,7 +35,7 @@ export const HOME_BANNERS: HomeBannerItem[] = [
   {
     id: 'banner-driver',
     category: 'Mời tài xế',
-    title: 'Đăng ký lái xe cùng CaMauGo (miễn phí 6 tháng đầu)',
+    title: 'Đăng ký lái xe cùng CaMauGo tại Cà Mau – Bạc Liêu',
     ctaLabel: 'Đăng ký ngay',
     actionType: 'driver_register',
     surfaceClass: 'bg-gradient-to-br from-slate-800 via-slate-900 to-indigo-950 text-white',

@@ -9,6 +9,16 @@ import {
   maskPhone,
   pickNextDispatchCandidate,
 } from '../shared/dispatch';
+import {
+  DRIVER_DOCUMENT_META,
+  PARTNER_SUPPORT_ID,
+  buildInitialDocumentReviews,
+  canAccessApplicationDocuments,
+  createEmptyDraft,
+  isSafeDocumentImageUrl,
+  maskCccd,
+  validateAllSteps,
+} from '../shared/driverApplication';
 import { CAMAU_LANDMARKS } from '../shared/landmarks';
 import { APP_VERSION, getServiceMeta, validateFeedbackInput } from '../shared/services';
 import type {
@@ -17,6 +27,10 @@ import type {
   AuditLogEntry,
   Complaint,
   Coordinates,
+  DriverApplication,
+  DriverApplicationDraft,
+  DriverApplicationStatus,
+  DriverDocumentKey,
   DriverProfile,
   Landmark,
   PartnerHTX,
@@ -32,6 +46,7 @@ export class CaMauGoStore {
   private complaints: Complaint[] = [];
   private auditLogs: AuditLogEntry[] = [];
   private feedbacks: AppFeedback[] = [];
+  private driverApplications = new Map<string, DriverApplication>();
   private lockManager = new TripLockManager();
   private offerTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private onBroadcast?: () => void;
@@ -282,14 +297,19 @@ export class CaMauGoStore {
 
     const lmUbnd = CAMAU_LANDMARKS[0];
     const lmSanBay = CAMAU_LANDMARKS[1];
-    const lmVincom = CAMAU_LANDMARKS[5];
+    const lmBenXe = CAMAU_LANDMARKS[2];
     const lmBvSanNhi = CAMAU_LANDMARKS[3];
+    const lmVincom = CAMAU_LANDMARKS[5];
+    const lmChoDem = CAMAU_LANDMARKS[7];
 
     const dist1 = haversineDistanceKm(lmUbnd.coords, lmSanBay.coords);
     const svc1 = getServiceMeta('TAXI_4');
 
     const dist2 = haversineDistanceKm(lmVincom.coords, lmBvSanNhi.coords);
     const svc2 = getServiceMeta('BIKE');
+
+    const dist3 = haversineDistanceKm(lmBenXe.coords, lmVincom.coords);
+    const dist4 = haversineDistanceKm(lmChoDem.coords, lmUbnd.coords);
 
     this.trips = [
       {
@@ -316,6 +336,7 @@ export class CaMauGoStore {
         messages: [],
         rating: {
           stars: 5,
+          tags: ['Lái xe an toàn', 'Đón đúng giờ', 'Thân thiện, lịch sự'],
           comment: 'Tài xế chạy êm, đón đúng giờ và rất thân thiện.',
           ratedAt: now - 3_400_000,
         },
@@ -348,6 +369,70 @@ export class CaMauGoStore {
         createdAt: now - 9_200_000,
         updatedAt: now - 8_400_000,
         completedAt: now - 8_400_000,
+      },
+      {
+        id: 'TRIP-CM-795',
+        passengerId: 'zalo-u-camau-415',
+        passengerName: 'Trần Minh Khôi',
+        passengerPhone: '0939881204',
+        serviceType: 'TAXI_4',
+        driverId: 'drv-minh',
+        driverName: 'Nguyễn Văn Minh',
+        driverPhone: '0918452310',
+        driverAvatarUrl: '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+        driverPlateNumber: '69E-001.24',
+        driverVehicleModel: 'Toyota Vios Trắng',
+        driverHtxName: 'HTX Taxi Cà Mau',
+        driverRating: 4.9,
+        pickup: lmBenXe,
+        dropoff: lmVincom,
+        status: 'COMPLETED',
+        currentRadiusTierKm: 1.0,
+        declinedDriverIds: [],
+        estimatedDistanceKm: dist3,
+        pickupEtaMinutes: svc1.basePickupEtaMin,
+        messages: [],
+        rating: {
+          stars: 5,
+          tags: ['Xe sạch sẽ', 'Lái xe an toàn', 'Đúng lộ trình'],
+          comment: 'Xe máy lạnh mát, hỗ trợ xách hành lý rất chu đáo.',
+          ratedAt: now - 14_500_000,
+        },
+        createdAt: now - 16_000_000,
+        updatedAt: now - 14_800_000,
+        completedAt: now - 14_800_000,
+      },
+      {
+        id: 'TRIP-CM-791',
+        passengerId: 'zalo-u-camau-588',
+        passengerName: 'Phạm Ngọc Hân',
+        passengerPhone: '0984120593',
+        serviceType: 'TAXI_4',
+        driverId: 'drv-minh',
+        driverName: 'Nguyễn Văn Minh',
+        driverPhone: '0918452310',
+        driverAvatarUrl: '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+        driverPlateNumber: '69E-001.24',
+        driverVehicleModel: 'Toyota Vios Trắng',
+        driverHtxName: 'HTX Taxi Cà Mau',
+        driverRating: 4.9,
+        pickup: lmChoDem,
+        dropoff: lmUbnd,
+        status: 'COMPLETED',
+        currentRadiusTierKm: 1.5,
+        declinedDriverIds: [],
+        estimatedDistanceKm: dist4,
+        pickupEtaMinutes: svc1.basePickupEtaMin,
+        messages: [],
+        rating: {
+          stars: 4,
+          tags: ['Thân thiện, lịch sự', 'Xe sạch sẽ'],
+          comment: 'Chú tài xế vui vẻ, chỉ hơi đông xe đoạn chợ đêm nên tới chậm 2 phút.',
+          ratedAt: now - 28_000_000,
+        },
+        createdAt: now - 30_000_000,
+        updatedAt: now - 28_600_000,
+        completedAt: now - 28_600_000,
       },
     ];
 
@@ -835,16 +920,37 @@ export class CaMauGoStore {
     return { ok: true };
   }
 
-  rateTrip(tripId: string, stars: number, comment: string): { ok: boolean; error?: string; trip?: Trip } {
+  rateTrip(
+    tripId: string,
+    stars: number,
+    comment: string,
+    tags?: string[]
+  ): { ok: boolean; error?: string; trip?: Trip } {
     const trip = this.trips.find((t) => t.id === tripId);
     if (!trip || trip.status !== 'COMPLETED') {
       return { ok: false, error: 'Chỉ đánh giá được chuyến đã hoàn thành.' };
     }
+    const clampedStars = Math.max(1, Math.min(5, Math.round(stars)));
+    const cleanTags = Array.isArray(tags)
+      ? tags
+          .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+          .map((t) => t.trim())
+          .slice(0, 6)
+      : undefined;
     trip.rating = {
-      stars: Math.max(1, Math.min(5, Math.round(stars))),
-      comment: comment.trim(),
+      stars: clampedStars,
+      tags: cleanTags && cleanTags.length > 0 ? cleanTags : undefined,
+      comment: comment.trim().slice(0, 300),
       ratedAt: Date.now(),
     };
+    if (trip.driverId) {
+      const driver = this.drivers.find((d) => d.id === trip.driverId);
+      if (driver) {
+        const nextRating = Number(((driver.rating * 9 + clampedStars) / 10).toFixed(1));
+        driver.rating = Math.max(1, Math.min(5, nextRating));
+        trip.driverRating = driver.rating;
+      }
+    }
     this.addAudit(
       'PASSENGER',
       'TRIP_RATED',
@@ -932,6 +1038,7 @@ export class CaMauGoStore {
     stars: number;
     topic: string;
     content: string;
+    surveyAnswers?: Array<{ questionId: string; question: string; answers: string[] }>;
     screenshotUrl?: string;
     actorRole: 'PASSENGER' | 'DRIVER';
     actorName: string;
@@ -940,11 +1047,33 @@ export class CaMauGoStore {
     if (!validated.ok) {
       return { ok: false, error: validated.error };
     }
+    const cleanSurvey = Array.isArray(input.surveyAnswers)
+      ? input.surveyAnswers
+          .filter(
+            (item) =>
+              item &&
+              typeof item.questionId === 'string' &&
+              typeof item.question === 'string' &&
+              Array.isArray(item.answers) &&
+              item.answers.length > 0
+          )
+          .slice(0, 10)
+          .map((item) => ({
+            questionId: item.questionId.slice(0, 60),
+            question: item.question.slice(0, 200),
+            answers: item.answers
+              .filter((a): a is string => typeof a === 'string' && a.trim().length > 0)
+              .map((a) => a.trim().slice(0, 160))
+              .slice(0, 8),
+          }))
+      : undefined;
+
     const feedback: AppFeedback = {
       id: `FB-${Date.now().toString().slice(-5)}`,
       stars: validated.stars,
       topic: validated.topic,
       content: validated.content,
+      surveyAnswers: cleanSurvey && cleanSurvey.length > 0 ? cleanSurvey : undefined,
       screenshotUrl: input.screenshotUrl || undefined,
       actorRole: input.actorRole,
       actorName: input.actorName.trim() || 'Người dùng CaMauGo',
@@ -956,9 +1085,425 @@ export class CaMauGoStore {
       input.actorRole,
       'APP_FEEDBACK_SUBMITTED',
       `${feedback.id} · ${feedback.stars}★`,
-      `Góp ý [${feedback.topic}]: ${feedback.content || '(Chỉ đánh giá sao)'}`
+      `Khảo sát & góp ý [${feedback.topic}]: ${feedback.content || `${cleanSurvey?.length ?? 0} câu khảo sát`}`
     );
     this.emitChange();
     return { ok: true, feedback };
+  }
+
+  // --- Driver Onboarding & Application Lifecycle (Private per userId) ---
+
+  private sanitizeDocuments(
+    docs: Partial<Record<DriverDocumentKey, string>> | undefined
+  ): Partial<Record<DriverDocumentKey, string>> {
+    const clean: Partial<Record<DriverDocumentKey, string>> = {};
+    if (!docs || typeof docs !== 'object') return clean;
+    for (const key of Object.keys(DRIVER_DOCUMENT_META) as DriverDocumentKey[]) {
+      const val = docs[key];
+      if (typeof val === 'string' && val.length <= 7_000_000 && isSafeDocumentImageUrl(val)) {
+        clean[key] = val;
+      }
+    }
+    return clean;
+  }
+
+  getDriverApplicationByUser(userId: string): DriverApplication | null {
+    const cleanId = userId.trim();
+    if (!cleanId) return null;
+    return this.driverApplications.get(cleanId) ?? null;
+  }
+
+  saveDriverApplicationDraft(
+    userId: string,
+    draftInput: Partial<DriverApplicationDraft>,
+    currentStep: number
+  ): { ok: boolean; error?: string; application?: DriverApplication } {
+    const cleanId = userId.trim();
+    if (!cleanId) return { ok: false, error: 'Thiếu mã người dùng.' };
+
+    const now = Date.now();
+    const existing = this.driverApplications.get(cleanId);
+    const baseData = existing ? existing.data : createEmptyDraft();
+    const mergedData: DriverApplicationDraft = {
+      ...baseData,
+      ...draftInput,
+      documents: {
+        ...baseData.documents,
+        ...this.sanitizeDocuments(draftInput.documents),
+      },
+    };
+
+    const nextStatus: DriverApplicationStatus =
+      existing && ['PENDING_REVIEW', 'NEEDS_SUPPLEMENT', 'REJECTED', 'APPROVED'].includes(existing.status)
+        ? existing.status
+        : 'DRAFT';
+
+    const app: DriverApplication = existing
+      ? {
+          ...existing,
+          status: nextStatus,
+          currentStep: Math.max(1, Math.min(6, Math.round(currentStep || existing.currentStep || 1))),
+          data: mergedData,
+          timestamps: {
+            ...existing.timestamps,
+            updatedAt: now,
+          },
+        }
+      : {
+          id: `APP-CM-${Date.now().toString().slice(-5)}`,
+          userId: cleanId,
+          status: 'DRAFT',
+          currentStep: Math.max(1, Math.min(6, Math.round(currentStep || 1))),
+          data: mergedData,
+          documentReviews: [],
+          timestamps: {
+            createdAt: now,
+            updatedAt: now,
+          },
+        };
+
+    this.driverApplications.set(cleanId, app);
+    return { ok: true, application: app };
+  }
+
+  submitDriverApplication(
+    userId: string,
+    draftInput: DriverApplicationDraft
+  ): { ok: boolean; error?: string; firstErrorStep?: number | null; application?: DriverApplication } {
+    const cleanId = userId.trim();
+    if (!cleanId) return { ok: false, error: 'Thiếu thông tin người dùng.' };
+
+    const sanitizedDraft: DriverApplicationDraft = {
+      ...draftInput,
+      fullName: String(draftInput.fullName || '').trim(),
+      phone: String(draftInput.phone || '').trim(),
+      address: String(draftInput.address || '').trim(),
+      cccdNumber: String(draftInput.cccdNumber || '').trim(),
+      licenseNumber: String(draftInput.licenseNumber || '').trim(),
+      vehicleBrandModel: String(draftInput.vehicleBrandModel || '').trim(),
+      plateNumber: String(draftInput.plateNumber || '').trim().toUpperCase(),
+      manufactureYear: String(draftInput.manufactureYear || '').trim(),
+      documents: this.sanitizeDocuments(draftInput.documents),
+    };
+
+    const validation = validateAllSteps(sanitizedDraft);
+    if (!validation.valid) {
+      const firstMsg = Object.values(validation.errors)[0] || 'Hồ sơ chưa đầy đủ thông tin bắt buộc.';
+      return { ok: false, error: firstMsg, firstErrorStep: validation.firstErrorStep };
+    }
+
+    const now = Date.now();
+    const existing = this.driverApplications.get(cleanId);
+    const app: DriverApplication = {
+      id: existing?.id || `APP-CM-${Date.now().toString().slice(-5)}`,
+      userId: cleanId,
+      status: 'PENDING_REVIEW',
+      currentStep: 6,
+      data: sanitizedDraft,
+      documentReviews: buildInitialDocumentReviews(sanitizedDraft),
+      reviewReason: undefined,
+      reviewedBy: undefined,
+      linkedDriverId: existing?.linkedDriverId,
+      timestamps: {
+        createdAt: existing?.timestamps.createdAt ?? now,
+        updatedAt: now,
+        submittedAt: now,
+        reviewStartedAt: now,
+        decidedAt: undefined,
+      },
+    };
+
+    this.driverApplications.set(cleanId, app);
+    this.addAudit(
+      'DRIVER',
+      'DRIVER_APPLICATION_SUBMITTED',
+      `${app.id} · CCCD ${maskCccd(sanitizedDraft.cccdNumber)}`,
+      `Nộp hồ sơ làm tài xế (${sanitizedDraft.plateNumber}) — chờ duyệt từ web quản trị`
+    );
+    this.emitChange();
+    return { ok: true, application: app };
+  }
+
+  private ensureApprovedDriverProfile(app: DriverApplication): DriverProfile {
+    const existing = this.drivers.find(
+      (d) => d.id === app.linkedDriverId || d.zaloUserId === app.userId
+    );
+    const partner =
+      this.partners.find((p) => p.id === app.data.partnerHtxId) ?? this.partners[0];
+    const seats: 2 | 4 | 7 =
+      app.data.vehicleCategory === 'CAR_7' ? 7 : app.data.vehicleCategory === 'MOTORBIKE' ? 2 : 4;
+    const licenseClass: 'B2' | 'C' | 'D' | 'E' = ['B2', 'C', 'D', 'E'].includes(app.data.licenseClass)
+      ? (app.data.licenseClass as 'B2' | 'C' | 'D' | 'E')
+      : 'B2';
+
+    const docs = {
+      cccdUrl: app.data.documents.cccdFront || '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+      licenseB2Url: app.data.documents.driverLicense || '/src/assets/images/driver_avatar_bao_1795827353328.jpg',
+      registrationUrl: app.data.documents.vehicleRegistration || '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+      inspectionUrl: app.data.documents.vehicleFront || '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+      insuranceUrl: app.data.documents.vehicleInsurance || '/src/assets/images/taxi_digital_meter_1795827355073.jpg',
+      taxiBadgePhotoUrl: app.data.documents.vehicleFront || '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+      taximeterPhotoUrl: app.data.documents.vehicleBack || '/src/assets/images/taxi_digital_meter_1795827355073.jpg',
+    };
+
+    if (existing) {
+      existing.name = app.data.fullName || existing.name;
+      existing.phone = app.data.phone || existing.phone;
+      existing.avatarUrl = app.data.documents.portrait || existing.avatarUrl;
+      existing.htxId = app.data.partnerHtxId === PARTNER_SUPPORT_ID ? 'htx-cm' : partner.id;
+      existing.htxName =
+        app.data.partnerHtxId === PARTNER_SUPPORT_ID ? 'HTX Hỗ trợ Cà Mau' : partner.shortName;
+      existing.licenseNumber = app.data.licenseNumber || existing.licenseNumber;
+      existing.licenseClass = licenseClass;
+      existing.plateNumber = app.data.plateNumber || existing.plateNumber;
+      existing.vehicleModel = app.data.vehicleBrandModel || existing.vehicleModel;
+      existing.seats = seats;
+      existing.verificationStatus = 'APPROVED';
+      existing.htxRosterConfirmed = true;
+      existing.documents = docs;
+      return existing;
+    }
+
+    const now = Date.now();
+    const created: DriverProfile = {
+      id: `drv-app-${Date.now().toString().slice(-5)}`,
+      zaloUserId: app.userId,
+      name: app.data.fullName || 'Tài xế CaMauGo',
+      phone: app.data.phone || '0916248390',
+      avatarUrl: app.data.documents.portrait || '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+      htxId: app.data.partnerHtxId === PARTNER_SUPPORT_ID ? 'htx-cm' : partner.id,
+      htxName:
+        app.data.partnerHtxId === PARTNER_SUPPORT_ID ? 'HTX Hỗ trợ Cà Mau' : partner.shortName,
+      licenseNumber: app.data.licenseNumber || '690201889900',
+      licenseClass,
+      plateNumber: app.data.plateNumber || '69E-009.88',
+      vehicleModel: app.data.vehicleBrandModel || 'Toyota Vios',
+      seats,
+      verificationStatus: 'APPROVED',
+      htxRosterConfirmed: true,
+      shiftStatus: 'OFFLINE',
+      location: { lat: 9.1774, lng: 105.1516 },
+      headingDeg: 0,
+      lastPingAt: now,
+      isSimulatedBeacon: false,
+      rating: 5.0,
+      completedTripsToday: 0,
+      completedTripsWeek: 0,
+      totalDistanceKmToday: 0,
+      onlineMinutesToday: 0,
+      offersAcceptedCount: 0,
+      offersTotalCount: 0,
+      documents: docs,
+      createdAt: now,
+    };
+
+    this.drivers.unshift(created);
+    return created;
+  }
+
+  /**
+   * Giả lập kết quả duyệt từ Web Quản trị (chỉ phục vụ kiểm thử khi cờ ENABLE_APPLICATION_APPROVAL_DEBUG bật).
+   */
+  simulateDriverApplicationStatus(
+    userId: string,
+    targetStatus: DriverApplicationStatus,
+    fallbackProfile?: { name?: string; phone?: string }
+  ): { ok: boolean; error?: string; application: DriverApplication | null } {
+    const cleanId = userId.trim();
+    if (!cleanId) return { ok: false, error: 'Thiếu mã người dùng.', application: null };
+
+    if (targetStatus === 'NOT_REGISTERED') {
+      const prev = this.driverApplications.get(cleanId);
+      if (prev?.linkedDriverId) {
+        const drv = this.drivers.find((d) => d.id === prev.linkedDriverId);
+        if (drv) {
+          drv.verificationStatus = 'PENDING_VERIFICATION';
+          drv.shiftStatus = 'OFFLINE';
+        }
+      }
+      this.driverApplications.delete(cleanId);
+      this.emitChange();
+      return { ok: true, application: null };
+    }
+
+    const now = Date.now();
+    let app = this.driverApplications.get(cleanId);
+    if (!app) {
+      const sampleDraft: DriverApplicationDraft = {
+        ...createEmptyDraft({
+          fullName: fallbackProfile?.name || 'Nguyễn Thị Thảo Vy',
+          phone: fallbackProfile?.phone || '0916248390',
+        }),
+        services: ['TAXI_4'],
+        dateOfBirth: '1994-05-12',
+        address: 'Số 18 Hùng Vương, Phường 5, TP. Cà Mau',
+        operatingArea: 'Cà Mau',
+        cccdNumber: '079201001123',
+        licenseNumber: '690198442105',
+        licenseClass: 'B2',
+        deferCriminalRecord: true,
+        vehicleCategory: 'CAR_4',
+        vehicleBrandModel: 'Toyota Vios 2023',
+        plateNumber: '69E-008.68',
+        manufactureYear: '2023',
+        partnerHtxId: 'htx-cm',
+        agreedTerms: true,
+        documents: {
+          portrait: '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+          cccdFront: '/src/assets/images/driver_avatar_minh_1795827353484.jpg',
+          cccdBack: '/src/assets/images/driver_avatar_bao_1795827353328.jpg',
+          driverLicense: '/src/assets/images/driver_avatar_bao_1795827353328.jpg',
+          vehicleRegistration: '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+          vehicleInsurance: '/src/assets/images/taxi_digital_meter_1795827355073.jpg',
+          vehicleFront: '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+          vehicleBack: '/src/assets/images/camau_taxi_vehicle_1795827354847.jpg',
+        },
+      };
+      app = {
+        id: `APP-CM-${Date.now().toString().slice(-5)}`,
+        userId: cleanId,
+        status: 'DRAFT',
+        currentStep: 2,
+        data: sampleDraft,
+        documentReviews: buildInitialDocumentReviews(sampleDraft),
+        timestamps: { createdAt: now - 3600_000, updatedAt: now },
+      };
+    }
+
+    const baseReviews =
+      app.documentReviews.length > 0
+        ? app.documentReviews
+        : buildInitialDocumentReviews(app.data);
+
+    if (targetStatus === 'DRAFT') {
+      app.status = 'DRAFT';
+      app.currentStep = Math.max(1, Math.min(5, app.currentStep || 2));
+      app.reviewReason = undefined;
+      app.reviewedBy = undefined;
+      app.timestamps.updatedAt = now;
+    } else if (targetStatus === 'PENDING_REVIEW') {
+      app.status = 'PENDING_REVIEW';
+      app.documentReviews = baseReviews.map((item) => ({
+        ...item,
+        status: item.status === 'DEFERRED' ? 'DEFERRED' : 'PENDING',
+        note: undefined,
+      }));
+      app.reviewReason = undefined;
+      app.reviewedBy = undefined;
+      app.timestamps.submittedAt = app.timestamps.submittedAt ?? now;
+      app.timestamps.reviewStartedAt = now;
+      app.timestamps.decidedAt = undefined;
+      app.timestamps.updatedAt = now;
+    } else if (targetStatus === 'NEEDS_SUPPLEMENT') {
+      app.status = 'NEEDS_SUPPLEMENT';
+      app.documentReviews = baseReviews.map((item) => {
+        if (item.key === 'cccdBack') {
+          return {
+            ...item,
+            status: 'NEEDS_SUPPLEMENT',
+            note: 'Ảnh CCCD mặt sau bị lóa góc, chưa đọc rõ mã QR. Vui lòng chụp lại nơi đủ sáng.',
+          };
+        }
+        if (item.key === 'vehicleInsurance') {
+          return {
+            ...item,
+            status: 'NEEDS_SUPPLEMENT',
+            note: 'Ảnh bảo hiểm xe bị cắt mất ngày hết hạn. Vui lòng chụp trọn trang.',
+          };
+        }
+        return {
+          ...item,
+          status: item.status === 'DEFERRED' ? 'DEFERRED' : 'APPROVED',
+          note: undefined,
+        };
+      });
+      app.reviewReason = 'Cần chụp lại CCCD mặt sau và Bảo hiểm xe để thấy rõ thông tin.';
+      app.reviewedBy = 'Quản trị viên HTX Cà Mau';
+      app.timestamps.submittedAt = app.timestamps.submittedAt ?? now - 1800_000;
+      app.timestamps.reviewStartedAt = app.timestamps.reviewStartedAt ?? now - 900_000;
+      app.timestamps.decidedAt = now;
+      app.timestamps.updatedAt = now;
+    } else if (targetStatus === 'REJECTED') {
+      app.status = 'REJECTED';
+      app.documentReviews = baseReviews.map((item) =>
+        item.key === 'driverLicense'
+          ? {
+              ...item,
+              status: 'NEEDS_SUPPLEMENT',
+              note: 'Hạng giấy phép lái xe chưa phù hợp với loại xe đã đăng ký.',
+            }
+          : {
+              ...item,
+              status: item.status === 'DEFERRED' ? 'DEFERRED' : 'APPROVED',
+              note: undefined,
+            }
+      );
+      app.reviewReason =
+        'Giấy phép lái xe chưa phù hợp với loại dịch vụ Taxi đã chọn. Vui lòng cập nhật lại dịch vụ hoặc giấy phép lái xe rồi nộp lại.';
+      app.reviewedBy = 'Quản trị viên CaMauGo';
+      app.timestamps.submittedAt = app.timestamps.submittedAt ?? now - 1800_000;
+      app.timestamps.reviewStartedAt = app.timestamps.reviewStartedAt ?? now - 900_000;
+      app.timestamps.decidedAt = now;
+      app.timestamps.updatedAt = now;
+    } else if (targetStatus === 'APPROVED') {
+      app.status = 'APPROVED';
+      app.documentReviews = baseReviews.map((item) => ({
+        ...item,
+        status: item.status === 'DEFERRED' ? 'DEFERRED' : 'APPROVED',
+        note: undefined,
+      }));
+      app.reviewReason = undefined;
+      app.reviewedBy = 'Quản trị viên CaMauGo';
+      app.timestamps.submittedAt = app.timestamps.submittedAt ?? now - 3600_000;
+      app.timestamps.reviewStartedAt = app.timestamps.reviewStartedAt ?? now - 1800_000;
+      app.timestamps.decidedAt = now;
+      app.timestamps.updatedAt = now;
+
+      const driverProfile = this.ensureApprovedDriverProfile(app);
+      app.linkedDriverId = driverProfile.id;
+    }
+
+    if (targetStatus !== 'APPROVED' && app.linkedDriverId) {
+      const drv = this.drivers.find((d) => d.id === app.linkedDriverId);
+      if (drv) {
+        drv.verificationStatus =
+          targetStatus === 'REJECTED' ? 'REJECTED' : 'PENDING_VERIFICATION';
+        drv.shiftStatus = 'OFFLINE';
+      }
+    }
+
+    this.driverApplications.set(cleanId, app);
+    this.addAudit(
+      'ADMIN',
+      `APPLICATION_${targetStatus}`,
+      `${app.id} · CCCD ${maskCccd(app.data.cccdNumber)}`,
+      `Cập nhật trạng thái hồ sơ sang ${targetStatus}`
+    );
+    this.emitChange();
+    return { ok: true, application: app };
+  }
+
+  getApplicationDocument(
+    appId: string,
+    docKey: DriverDocumentKey,
+    callerUserId: string | undefined,
+    isAdmin = false
+  ): { ok: boolean; statusCode: number; error?: string; imageUrl?: string } {
+    const app = Array.from(this.driverApplications.values()).find((a) => a.id === appId);
+    if (!app) {
+      return { ok: false, statusCode: 404, error: 'Không tìm thấy hồ sơ.' };
+    }
+    if (!canAccessApplicationDocuments(app.userId, callerUserId, isAdmin)) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'Bạn không có quyền xem ảnh giấy tờ của hồ sơ này.',
+      };
+    }
+    const imageUrl = app.data.documents[docKey];
+    if (!imageUrl) {
+      return { ok: false, statusCode: 404, error: 'Chưa có ảnh cho mục giấy tờ này.' };
+    }
+    return { ok: true, statusCode: 200, imageUrl };
   }
 }

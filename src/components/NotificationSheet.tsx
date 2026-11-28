@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, Car, CheckCheck, Star, X } from 'lucide-react';
+import { Bell, Car, CheckCheck, ShieldCheck, Star, X } from 'lucide-react';
 import type { AppNotification } from '../shared/types';
 import { Button } from './ui';
 
@@ -27,6 +27,13 @@ export const NotificationSheet: React.FC<NotificationSheetProps> = ({
       return (
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
           <Car className="h-4 w-4" />
+        </div>
+      );
+    }
+    if (category === 'driver_app') {
+      return (
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-900/70 dark:text-emerald-200">
+          <ShieldCheck className="h-4 w-4" />
         </div>
       );
     }
